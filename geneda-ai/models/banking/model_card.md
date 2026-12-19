@@ -2,7 +2,7 @@
 
 ## Status
 
-Implementation and tests are present. Training and evaluation metrics are pending until a legally usable, de-identified banking dataset is supplied and training is run.
+Banking preprocessing and tests are complete for the user-provided PaySim dataset. Model training and evaluation remain pending: the selected Python environment has CPU-only PyTorch and does not have `be_great` installed.
 
 ## Model
 
@@ -18,6 +18,10 @@ Generate de-identified banking tabular records for development and testing. Do n
 ## Dataset Requirements
 
 Use an appropriately licensed and de-identified dataset. Chronological transaction dates must be preserved. Customer/account identifiers must not leak across splits. Raw and sensitive datasets must remain outside Git.
+
+## Prepared Dataset
+
+The PaySim CSV has 6,362,620 rows and uses an ordinal `step` field instead of a calendar date. A deterministic 10,000-row streaming reservoir sample was pseudonymized and split chronologically. The current split has 6,970 train, 1,481 validation and 1,505 test rows with no sender/recipient entity overlap. Fraud is rare in the sample: 7 training examples, 0 validation examples and 2 test examples. Validation therefore cannot assess positive-fraud fidelity.
 
 ## Privacy and Release Gate
 

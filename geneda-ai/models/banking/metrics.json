@@ -1,6 +1,25 @@
 {
-  "status": "pending",
-  "reason": "No legally usable banking dataset has been provided and no GReaT training run has been executed.",
+  "status": "dataset_prepared_training_pending",
+  "dataset": "PaySim",
+  "preparation": {
+    "source_rows_scanned": 6362620,
+    "sample_rows": 10000,
+    "train_rows": 6970,
+    "validation_rows": 1481,
+    "test_rows": 1505,
+    "cross_split_entity_overlap": 0,
+    "validation_positive_fraud_rows": 0,
+    "test_positive_fraud_rows": 2
+  },
+  "reason": "Training and model evaluation were not run: be_great is not installed and the selected PyTorch runtime is CPU-only.",
   "training_completed": false,
-  "release_approved": false
+  "release_approved": false,
+  "pending_evaluations": [
+    "statistical fidelity from trained adapter",
+    "near-duplicate detection",
+    "membership inference",
+    "sensitive information leakage",
+    "train-on-synthetic test-on-real utility",
+    "original GReaT and statistical baseline comparison"
+  ]
 }

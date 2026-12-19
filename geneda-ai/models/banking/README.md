@@ -19,14 +19,18 @@ python training/banking/train.py --input C:/path/banking.csv --config training/b
 
 Prepared, pseudonymized dataset files and metadata are written under `geneda-ai/models/banking/datasets/`. Configure the key through a secret manager in real use; never commit it. The pipeline preserves account/customer group membership while purging groups that cross chronological split boundaries.
 
+CSV input is sampled with deterministic streaming reservoir sampling when it exceeds `max_rows`, then split chronologically using transaction dates or an ordinal `step` column. Sender and recipient identifiers are both checked for cross-split leakage.
+
+For the supplied PaySim file, the preprocessing output currently contains 10,000 sampled rows: 6,970 train, 1,481 validation and 1,505 test rows. The validation sample contains no positive `isFraud` rows; this limits fraud-specific evaluation.
+
 ## Train
 
 ```powershell
 cd geneda-ai/backend
-python training/banking/train.py --input C:/path/banking.csv --config training/banking/config.yaml
+python training/banking/train.py --prepared-dir ../models/banking/datasets --config training/banking/config.yaml
 ```
 
-Training delegates to the existing `TabularTrainingPipeline` and uses its GReaT/LoRA implementation. The shared trainer currently does not support resuming from training checkpoints; `--resume` is rejected rather than being misrepresented as a true resume.
+Training delegates to the existing `TabularTrainingPipeline` and uses its GReaT/LoRA implementation. The prepared-data option trains on the validated pseudonymized split files without requiring the original pseudonymization secret. The shared trainer currently does not support resuming from training checkpoints; `--resume` is rejected rather than being misrepresented as a true resume.
 
 ## Evaluate
 

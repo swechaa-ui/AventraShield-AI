@@ -108,6 +108,12 @@ def validate_banking_dataframe(
             parsed = pd.to_datetime(df[date_column], errors="coerce")
         violations.append({"rule": "valid_transaction_dates", "count": int(parsed.isna().sum())})
 
+    step_column = lower_columns.get("step") or lower_columns.get("timestep")
+    if step_column:
+        step_values = pd.to_numeric(df[step_column], errors="coerce")
+        invalid_step = step_values.isna() | (step_values <= 0) | (step_values % 1 != 0)
+        violations.append({"rule": "positive_integer_time_step", "count": int(invalid_step.sum())})
+
     amount_column = lower_columns.get("transactionamount") or lower_columns.get("amount")
     if amount_column:
         numeric_amount = pd.to_numeric(df[amount_column], errors="coerce")

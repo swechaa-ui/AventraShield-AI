@@ -5,6 +5,8 @@ dataset:
   validation_ratio: 0.15
   test_ratio: 0.15
   max_rows: 10000
+  sampling_seed: 42
+  chunksize: 100000
 training:
   epochs: 3
   batch_size: 2

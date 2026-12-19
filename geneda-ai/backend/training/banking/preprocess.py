@@ -5,6 +5,7 @@ import hashlib
 import hmac
 from typing import Dict, Tuple
 
+import numpy as np
 import pandas as pd
 
 
@@ -15,18 +16,77 @@ SENSITIVE_COLUMN_PATTERNS = (
 )
 
 
-def load_banking_dataset(path: str) -> pd.DataFrame:
+def load_banking_dataset(
+    path: str,
+    max_rows: int | None = None,
+    random_seed: int = 42,
+    chunksize: int = 100_000,
+) -> pd.DataFrame:
     source = Path(path)
     if not source.exists():
         raise FileNotFoundError(f"Dataset not found: {source}")
     suffix = source.suffix.lower()
     if suffix == ".csv":
-        return pd.read_csv(source)
+        if max_rows is None:
+            return pd.read_csv(source)
+        if max_rows < 1:
+            raise ValueError("max_rows must be greater than zero")
+        if chunksize < 1:
+            raise ValueError("chunksize must be greater than zero")
+
+        rng = np.random.default_rng(random_seed)
+        reservoir = None
+        rows_seen = 0
+        for chunk in pd.read_csv(source, chunksize=chunksize):
+            if reservoir is None:
+                reservoir = chunk.iloc[:0].copy()
+            global_indices = np.arange(rows_seen, rows_seen + len(chunk))
+            initial_positions = np.flatnonzero(global_indices < max_rows)
+            if len(initial_positions):
+                reservoir = pd.concat(
+                    [reservoir, chunk.iloc[initial_positions]],
+                    ignore_index=True,
+                )
+
+            later_positions = np.flatnonzero(global_indices >= max_rows)
+            if len(later_positions):
+                later_indices = global_indices[later_positions]
+                slots = (rng.random(len(later_positions)) * (later_indices + 1)).astype(np.int64)
+                accepted = np.flatnonzero(slots < max_rows)
+                if len(accepted):
+                    accepted_slots = slots[accepted]
+                    keep_last = ~pd.Series(accepted_slots).duplicated(keep="last").to_numpy()
+                    replace_positions = later_positions[accepted[keep_last]]
+                    replace_slots = accepted_slots[keep_last]
+                    reservoir.iloc[replace_slots, :] = chunk.iloc[replace_positions].to_numpy()
+            rows_seen += len(chunk)
+
+        if reservoir is None:
+            raise ValueError(f"Dataset contains no rows: {source}")
+        reservoir.attrs["sampling"] = {
+            "method": "reservoir" if rows_seen > max_rows else "none",
+            "rows_seen": rows_seen,
+            "rows_selected": len(reservoir),
+            "max_rows": max_rows,
+            "random_seed": random_seed,
+        }
+        return reservoir
     if suffix in (".xlsx", ".xls"):
-        return pd.read_excel(source)
-    if suffix == ".parquet":
-        return pd.read_parquet(source)
-    raise ValueError(f"Unsupported banking dataset format: {suffix}")
+        dataset = pd.read_excel(source)
+    elif suffix == ".parquet":
+        dataset = pd.read_parquet(source)
+    else:
+        raise ValueError(f"Unsupported banking dataset format: {suffix}")
+    if max_rows is not None and len(dataset) > max_rows:
+        dataset = dataset.sample(n=max_rows, random_state=random_seed).copy()
+    dataset.attrs["sampling"] = {
+        "method": "random" if max_rows is not None and len(dataset) > max_rows else "none",
+        "rows_seen": len(dataset),
+        "rows_selected": len(dataset),
+        "max_rows": max_rows,
+        "random_seed": random_seed,
+    }
+    return dataset
 
 
 def _find_column(df: pd.DataFrame, candidates: Tuple[str, ...]) -> str | None:
@@ -59,6 +119,35 @@ def _pseudonymize(values: pd.Series, key: str) -> pd.Series:
     return values.map(token)
 
 
+def _purge_cross_partition_entities(
+    df: pd.DataFrame,
+    entity_columns: Tuple[str, ...],
+) -> Tuple[pd.DataFrame, int]:
+    entity_records = []
+    for column in entity_columns:
+        valid_entity = (
+            df[column].notna()
+            & df[column].astype(str).str.strip().ne("")
+            & df[column].astype(str).str.strip().ne("Missing")
+        )
+        entity_records.append(
+            pd.DataFrame({
+                "entity": df.loc[valid_entity, column].to_numpy(),
+                "partition": df.loc[valid_entity, "_split_partition"].to_numpy(),
+            })
+        )
+    if not entity_records:
+        return df, 0
+    identified = pd.concat(entity_records, ignore_index=True).drop_duplicates()
+    partition_counts = identified.groupby("entity")["partition"].nunique()
+    crossing_entities = set(partition_counts[partition_counts > 1].index)
+
+    crossing_rows = pd.Series(False, index=df.index)
+    for column in entity_columns:
+        crossing_rows |= df[column].isin(crossing_entities)
+    return df.loc[~crossing_rows].copy(), int(crossing_rows.sum())
+
+
 def preprocess_banking_dataset(
     df: pd.DataFrame,
     duplicates: str = "drop",
@@ -69,6 +158,7 @@ def preprocess_banking_dataset(
     if duplicates not in {"drop", "keep"}:
         raise ValueError("duplicates must be 'drop' or 'keep'")
 
+    sampling_metadata = df.attrs.get("sampling", {})
     cleaned = df.copy()
     missing_counts = {str(column): int(cleaned[column].isna().sum()) for column in cleaned.columns}
     duplicate_count = int(cleaned.duplicated().sum())
@@ -76,6 +166,10 @@ def preprocess_banking_dataset(
         cleaned = cleaned.drop_duplicates()
 
     date_column = _find_column(cleaned, ("transaction_date", "date", "transaction_datetime", "timestamp"))
+    time_column = date_column or _find_column(
+        cleaned,
+        ("step", "time_step", "transaction_step"),
+    )
     invalid_date_rows = 0
     if date_column:
         try:
@@ -116,6 +210,8 @@ def preprocess_banking_dataset(
         cleaned = cleaned.sort_values(date_column).reset_index(drop=True)
         if cleaned.empty:
             raise ValueError(f"No valid rows remain after parsing date column '{date_column}'")
+    elif time_column:
+        cleaned = cleaned.sort_values(time_column).reset_index(drop=True)
 
     metadata = {
         "domain": "banking",
@@ -124,6 +220,8 @@ def preprocess_banking_dataset(
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,
         "date_columns": [date_column] if date_column else [],
+        "time_column": time_column,
+        "sampling": sampling_metadata,
         "missing_values_before_cleaning": missing_counts,
         "duplicates_removed": duplicate_count,
         "invalid_date_rows_removed": invalid_date_rows,
@@ -144,6 +242,7 @@ def split_banking_dataset(
     test_ratio: float = 0.15,
     date_column: str | None = None,
     group_column: str | None = None,
+    group_columns: Tuple[str, ...] | None = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, object]]:
     if abs(train_ratio + val_ratio + test_ratio - 1.0) > 1e-6:
         raise ValueError("train_ratio, val_ratio and test_ratio must sum to 1")
@@ -151,34 +250,55 @@ def split_banking_dataset(
         raise ValueError("Cannot split an empty banking dataset")
 
     work = df.copy()
+    entity_columns = tuple(
+        column for column in dict.fromkeys(
+            (group_column,) + tuple(group_columns or ())
+        )
+        if column and column in work.columns
+    )
     if date_column and date_column in work.columns:
         work = work.sort_values(date_column).reset_index(drop=True)
-        date_rank = work[date_column].rank(method="dense", pct=True)
-        work["_split_partition"] = 2
-        work.loc[date_rank <= train_ratio, "_split_partition"] = 0
-        work.loc[(date_rank > train_ratio) & (date_rank <= train_ratio + val_ratio), "_split_partition"] = 1
-        dropped_group_rows = 0
-        if group_column and group_column in work.columns:
-            group_keys = work[group_column].astype("object").copy()
-            missing_group = group_keys.isna()
-            group_keys.loc[missing_group] = [
-                f"__missing_group_row_{index}" for index in work.index[missing_group]
+        time_counts = work.groupby(date_column, sort=True, dropna=False).size()
+        if len(time_counts) < 3:
+            raise ValueError("Chronological splitting needs at least three distinct time values")
+        cumulative_rows = time_counts.cumsum().to_numpy()
+        train_target = len(work) * train_ratio
+        validation_target = len(work) * (train_ratio + val_ratio)
+        train_boundaries = np.arange(1, len(time_counts) - 1)
+        train_cut = int(
+            train_boundaries[
+                np.argmin(np.abs(cumulative_rows[train_boundaries - 1] - train_target))
             ]
-            work["_group_key"] = group_keys
-            group_partitions = work.groupby("_group_key")["_split_partition"].nunique()
-            crossing_groups = group_partitions[group_partitions > 1].index
-            crossing_mask = work["_group_key"].isin(crossing_groups)
-            dropped_group_rows = int(crossing_mask.sum())
-            work = work.loc[~crossing_mask].copy()
+        )
+        validation_boundaries = np.arange(train_cut + 1, len(time_counts))
+        validation_cut = int(
+            validation_boundaries[
+                np.argmin(
+                    np.abs(cumulative_rows[validation_boundaries - 1] - validation_target)
+                )
+            ]
+        )
+        time_codes = pd.Categorical(
+            work[date_column],
+            categories=time_counts.index,
+            ordered=True,
+        ).codes
+        work["_split_partition"] = 2
+        work.loc[time_codes < train_cut, "_split_partition"] = 0
+        work.loc[(time_codes >= train_cut) & (time_codes < validation_cut), "_split_partition"] = 1
+        dropped_group_rows = 0
+        if entity_columns:
+            work, dropped_group_rows = _purge_cross_partition_entities(work, entity_columns)
             split_type = "chronological_group_purged"
         else:
             split_type = "chronological"
-        train_df = work.loc[work["_split_partition"] == 0].drop(columns=["_split_partition", "_group_key"], errors="ignore").copy()
-        val_df = work.loc[work["_split_partition"] == 1].drop(columns=["_split_partition", "_group_key"], errors="ignore").copy()
-        test_df = work.loc[work["_split_partition"] == 2].drop(columns=["_split_partition", "_group_key"], errors="ignore").copy()
+        train_df = work.loc[work["_split_partition"] == 0].drop(columns="_split_partition").copy()
+        val_df = work.loc[work["_split_partition"] == 1].drop(columns="_split_partition").copy()
+        test_df = work.loc[work["_split_partition"] == 2].drop(columns="_split_partition").copy()
     else:
         dropped_group_rows = 0
-        if group_column and group_column in work.columns:
+        if len(entity_columns) == 1:
+            group_column = entity_columns[0]
             group_keys = work[group_column].astype("object").copy()
             missing_group = group_keys.isna()
             group_keys.loc[missing_group] = [
@@ -194,6 +314,17 @@ def split_banking_dataset(
             val_df = work.loc[group_keys.isin(val_groups)].copy()
             test_df = work.loc[group_keys.isin(test_groups)].copy()
             split_type = "group"
+        elif entity_columns:
+            train_end = int(len(work) * train_ratio)
+            val_end = train_end + int(len(work) * val_ratio)
+            work["_split_partition"] = 2
+            work.iloc[:train_end, work.columns.get_loc("_split_partition")] = 0
+            work.iloc[train_end:val_end, work.columns.get_loc("_split_partition")] = 1
+            work, dropped_group_rows = _purge_cross_partition_entities(work, entity_columns)
+            train_df = work.loc[work["_split_partition"] == 0].drop(columns="_split_partition").copy()
+            val_df = work.loc[work["_split_partition"] == 1].drop(columns="_split_partition").copy()
+            test_df = work.loc[work["_split_partition"] == 2].drop(columns="_split_partition").copy()
+            split_type = "group_purged"
         else:
             train_end = int(len(work) * train_ratio)
             val_end = train_end + int(len(work) * val_ratio)
@@ -205,7 +336,9 @@ def split_banking_dataset(
     metadata = {
         "split_type": split_type,
         "date_column": date_column,
+        "time_column": date_column,
         "group_column": group_column,
+        "group_columns": list(entity_columns),
         "purged_group_rows": dropped_group_rows,
         "train_rows": len(train_df),
         "validation_rows": len(val_df),
@@ -213,5 +346,8 @@ def split_banking_dataset(
         "train_ratio": train_ratio,
         "validation_ratio": val_ratio,
         "test_ratio": test_ratio,
+        "actual_train_ratio": len(train_df) / len(work),
+        "actual_validation_ratio": len(val_df) / len(work),
+        "actual_test_ratio": len(test_df) / len(work),
     }
     return train_df, val_df, test_df, metadata

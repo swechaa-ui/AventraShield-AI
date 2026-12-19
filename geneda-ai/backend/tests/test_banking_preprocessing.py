@@ -1,9 +1,13 @@
 import pandas as pd
 from pathlib import Path
 
-from training.banking.preprocess import preprocess_banking_dataset, split_banking_dataset
+from training.banking.preprocess import (
+    load_banking_dataset,
+    preprocess_banking_dataset,
+    split_banking_dataset,
+)
 from training.banking.evaluate import evaluate_banking, validate_banking_dataframe
-from training.banking.train import save_prepared_dataset
+from training.banking.train import load_prepared_splits, save_prepared_dataset
 
 
 def test_banking_preprocessing_handles_missing_duplicates_and_dates():
@@ -66,6 +70,49 @@ def test_banking_group_split_purges_groups_crossing_time_boundaries():
     assert val["transaction_date"].max() < test["transaction_date"].min()
 
 
+def test_split_purges_entities_that_cross_sender_and_recipient_columns():
+    source = pd.DataFrame({
+        "step": list(range(1, 9)),
+        "nameOrig": ["A", "B", "C", "D", "E", "F", "G", "H"],
+        "nameDest": ["X", "Y", "Z", "Q", "A", "R", "S", "T"],
+    })
+
+    train, val, test, metadata = split_banking_dataset(
+        source,
+        0.5,
+        0.25,
+        0.25,
+        "step",
+        group_columns=("nameOrig", "nameDest"),
+    )
+
+    entity_sets = {
+        "train": set(train.nameOrig) | set(train.nameDest),
+        "validation": set(val.nameOrig) | set(val.nameDest),
+        "test": set(test.nameOrig) | set(test.nameDest),
+    }
+    assert metadata["purged_group_rows"] == 2
+    assert not (entity_sets["train"] & entity_sets["validation"])
+    assert not (entity_sets["train"] & entity_sets["test"])
+    assert not (entity_sets["validation"] & entity_sets["test"])
+
+
+def test_chronological_split_targets_row_proportions_without_splitting_tied_times():
+    source = pd.DataFrame({
+        "step": [1] * 50 + [2] * 20 + [3] * 15 + [4] * 15,
+        "amount": list(range(100)),
+    })
+
+    train, val, test, metadata = split_banking_dataset(
+        source, 0.70, 0.15, 0.15, "step"
+    )
+
+    assert (len(train), len(val), len(test)) == (70, 15, 15)
+    assert train["step"].max() < val["step"].min()
+    assert val["step"].max() < test["step"].min()
+    assert metadata["actual_train_ratio"] == 0.70
+
+
 def test_sensitive_identifiers_are_stably_pseudonymized():
     source = pd.DataFrame({
         "account_id": ["acct-1", "acct-1", "acct-2"],
@@ -102,6 +149,28 @@ def test_prepare_dataset_writes_clean_and_split_artifacts(tmp_path):
     assert len(pd.read_csv(written["train"])) > 0
     assert len(pd.read_csv(written["validation"])) > 0
     assert len(pd.read_csv(written["test"])) > 0
+    train, validation, test, metadata = load_prepared_splits(str(tmp_path / "prepared"))
+    assert len(train) + len(validation) + len(test) == len(source)
+    assert not metadata["cleaning"]["sensitive_identifiers_unprotected"]
+
+
+def test_csv_loader_reservoir_samples_across_file_deterministically(tmp_path):
+    source = pd.DataFrame({
+        "step": list(range(1, 101)),
+        "amount": [float(value) for value in range(1, 101)],
+    })
+    source_path = tmp_path / "large.csv"
+    source.to_csv(source_path, index=False)
+
+    sample_one = load_banking_dataset(str(source_path), max_rows=12, chunksize=9)
+    sample_two = load_banking_dataset(str(source_path), max_rows=12, chunksize=9)
+
+    assert len(sample_one) == 12
+    pd.testing.assert_frame_equal(sample_one, sample_two)
+    assert sample_one["step"].min() > 1
+    assert sample_one["step"].max() < 100
+    assert sample_one.attrs["sampling"]["rows_seen"] == 100
+    assert sample_one.attrs["sampling"]["method"] == "reservoir"
 
 
 def test_banking_evaluation_reports_overlap_and_validates_dates():
@@ -128,6 +197,7 @@ def test_banking_validation_detects_invalid_dates_and_types():
         "Transaction Date": ["bad-date", "2025-01-01"],
         "Transaction Amount": ["bad", 20],
         "Transaction Type": ["Unknown", "Purchase"],
+        "step": [0, 1.5],
     })
 
     result = validate_banking_dataframe(
@@ -136,4 +206,4 @@ def test_banking_validation_detects_invalid_dates_and_types():
     )
 
     assert result["passed"] is False
-    assert result["violation_count"] >= 3
+    assert result["violation_count"] >= 4
