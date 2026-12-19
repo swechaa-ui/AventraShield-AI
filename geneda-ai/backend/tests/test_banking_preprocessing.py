@@ -6,7 +6,13 @@ from training.banking.preprocess import (
     preprocess_banking_dataset,
     split_banking_dataset,
 )
-from training.banking.evaluate import evaluate_banking, validate_banking_dataframe
+from training.banking.evaluate import (
+    evaluate_banking,
+    near_duplicate_metrics,
+    privacy_metrics,
+    train_on_synthetic_test_on_real,
+    validate_banking_dataframe,
+)
 from training.banking.train import load_prepared_splits, save_prepared_dataset
 
 
@@ -195,7 +201,7 @@ def test_banking_evaluation_reports_overlap_and_validates_dates():
 def test_banking_validation_detects_invalid_dates_and_types():
     synthetic = pd.DataFrame({
         "Transaction Date": ["bad-date", "2025-01-01"],
-        "Transaction Amount": ["bad", 20],
+        "Transaction Amount": ["bad", float("inf")],
         "Transaction Type": ["Unknown", "Purchase"],
         "step": [0, 1.5],
     })
@@ -207,3 +213,77 @@ def test_banking_validation_detects_invalid_dates_and_types():
 
     assert result["passed"] is False
     assert result["violation_count"] >= 4
+
+
+def test_privacy_gate_reviews_an_empty_reference_split():
+    real = pd.DataFrame({"amount": pd.Series(dtype=float)})
+    synthetic = pd.DataFrame({"amount": [10.0]})
+
+    metrics = privacy_metrics(real, synthetic)
+
+    assert metrics["privacy_gate"] == "REVIEW"
+
+
+def test_near_duplicate_detection_separates_exact_and_close_records():
+    real = pd.DataFrame({
+        "amount": [100.0, 500.0],
+        "type": ["purchase", "refund"],
+        "step": [1, 2],
+    })
+    synthetic = pd.DataFrame({
+        "amount": [100.0, 102.0, 900.0],
+        "type": ["purchase", "purchase", "transfer"],
+        "step": [1, 1, 9],
+    })
+
+    metrics = near_duplicate_metrics(real, synthetic, threshold=0.05)
+
+    assert metrics["exact_overlap_count"] == 1
+    assert metrics["near_duplicate_count"] == 1
+    assert metrics["near_duplicate_rate"] == 1 / 3
+
+
+def test_near_duplicate_detection_normalizes_numeric_string_representations():
+    real = pd.DataFrame({"amount": [100.0], "type": ["purchase"]})
+    synthetic = pd.DataFrame({"amount": ["100"], "type": ["purchase"]})
+
+    metrics = near_duplicate_metrics(real, synthetic)
+
+    assert metrics["exact_overlap_count"] == 1
+    assert metrics["near_duplicate_count"] == 0
+
+
+def test_tstr_reports_utility_when_synthetic_and_real_targets_have_support():
+    synthetic = pd.DataFrame({
+        "amount": [1.0, 2.0, 8.0, 9.0] * 5,
+        "type": ["purchase", "purchase", "refund", "refund"] * 5,
+        "isFraud": [0, 0, 1, 1] * 5,
+    })
+    real_test = pd.DataFrame({
+        "amount": [1.5, 2.5, 7.5, 8.5] * 3,
+        "type": ["purchase", "purchase", "refund", "refund"] * 3,
+        "isFraud": [0, 0, 1, 1] * 3,
+    })
+
+    metrics = train_on_synthetic_test_on_real(synthetic, real_test, "isFraud")
+
+    assert metrics["status"] == "evaluated"
+    assert metrics["task"] == "classification"
+    assert "balanced_accuracy" in metrics["metrics"]
+    assert "roc_auc" in metrics["metrics"]
+
+
+def test_tstr_declines_to_score_when_real_test_has_only_one_class():
+    synthetic = pd.DataFrame({
+        "amount": [1.0, 2.0, 8.0, 9.0],
+        "isFraud": [0, 0, 1, 1],
+    })
+    real_test = pd.DataFrame({
+        "amount": [1.5, 2.5],
+        "isFraud": [0, 0],
+    })
+
+    metrics = train_on_synthetic_test_on_real(synthetic, real_test, "isFraud")
+
+    assert metrics["status"] == "insufficient_target_support"
+    assert metrics["task"] == "classification"

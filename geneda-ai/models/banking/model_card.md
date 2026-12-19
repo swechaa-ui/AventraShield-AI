@@ -2,7 +2,7 @@
 
 ## Status
 
-Banking preprocessing and tests are complete for the user-provided PaySim dataset. A CPU training attempt was stopped at the user's request due to slow throughput; no adapter was saved and model evaluation has not run.
+Banking preprocessing and focused tests are complete for the user-provided PaySim dataset. The domain evaluator now implements exact overlap, mixed-type near-duplicate screening, statistical/relationship fidelity, structural validation, and an optional TSTR utility path. A CPU training attempt was stopped at the user's request due to slow throughput; no adapter was saved, so no generated-data evaluation has run.
 
 ## Model
 
@@ -29,4 +29,4 @@ Release requires exact record overlap to be zero, no abnormal generated duplicat
 
 ## Known Limitations
 
-The shared trainer does not currently expose checkpoint resumption or validation callbacks. Near-duplicate, membership-inference, sensitive-leakage, TSTR, and baseline-comparison evaluation are also not implemented by this domain module. These checks remain release blockers and need maintainer coordination before changes to shared training code.
+The shared trainer does not currently expose checkpoint resumption or validation callbacks. Membership-inference, sensitive-information leakage, and original-GReaT/statistical-baseline comparison remain unimplemented release checks. TSTR is configured for PaySim's `isFraud` target, but the prepared dataset has only 7 positive training examples, no positive validation examples, and 2 positive test examples; any utility result must be treated as unstable or insufficient. Training, adapter reload/generation, and all generated-data metrics remain pending.

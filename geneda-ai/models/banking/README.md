@@ -14,7 +14,7 @@ python -m pip install -r training/banking/requirements.txt
 
 ```powershell
 $env:BANKING_PSEUDONYMIZATION_KEY = "use-a-private-random-secret-from-your-secret-manager"
-python training/banking/train.py --input C:/path/banking.csv --config training/banking/config.yaml --prepare-only
+python -m training.banking.train --input C:/path/banking.csv --config training/banking/config.yaml --prepare-only
 ```
 
 Prepared, pseudonymized dataset files and metadata are written under `geneda-ai/models/banking/datasets/`. Configure the key through a secret manager in real use; never commit it. The pipeline preserves account/customer group membership while purging groups that cross chronological split boundaries.
@@ -27,14 +27,14 @@ For the supplied PaySim file, the preprocessing output currently contains 10,000
 
 ```powershell
 cd geneda-ai/backend
-python training/banking/train.py --prepared-dir ../models/banking/datasets --config training/banking/config.yaml
+python -m training.banking.train --prepared-dir ../models/banking/datasets --config training/banking/config.yaml
 ```
 
 Training delegates to the existing `TabularTrainingPipeline` and uses its GReaT/LoRA implementation. The prepared-data option trains on the validated pseudonymized split files without requiring the original pseudonymization secret. The shared trainer currently does not support resuming from training checkpoints; `--resume` is rejected rather than being misrepresented as a true resume.
 
 ## Evaluate
 
-Validation and held-out test evaluation are written to `geneda-ai/models/banking/metrics.json` after training. The current report does not yet include near-duplicate detection, membership inference, sensitive leakage, TSTR utility, or comparison against baseline generators; it must not be used by itself to approve a model. Direct evaluation also works:
+Validation and held-out test evaluation are written to `geneda-ai/models/banking/metrics.json` after training. The report includes exact overlap, mixed-type near-duplicate screening, distribution/correlation fidelity, structural checks, and (when the configured target has sufficient support) train-on-synthetic/test-on-real utility. The default PaySim target is `isFraud`; its rare positives can make utility metrics unstable or unevaluable. Membership inference, sensitive-information leakage, and original-GReaT/statistical-baseline comparisons remain release blockers. These metrics must not be used by themselves to approve a model. Direct evaluation also works:
 
 ```powershell
 python -c "import pandas as pd; from training.banking.evaluate import evaluate_banking; r=pd.read_csv('C:/path/test.csv'); s=pd.read_csv('C:/path/synthetic.csv'); print(evaluate_banking(r,s))"

@@ -13,6 +13,8 @@ training:
   learning_rate: 0.00001
   max_sequence_length: 256
   fp16: true
+evaluation:
+  target_column: isFraud
 paths:
   model_dir: ../../../models/banking
   data_dir: ../../../models/banking/datasets

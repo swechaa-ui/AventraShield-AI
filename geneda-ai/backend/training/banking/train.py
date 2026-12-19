@@ -11,10 +11,10 @@ import yaml
 
 try:
     from .preprocess import load_banking_dataset, preprocess_banking_dataset, split_banking_dataset
-    from .evaluate import evaluate_banking
+    from .evaluate import evaluate_banking, train_on_synthetic_test_on_real
 except ImportError:
     from preprocess import load_banking_dataset, preprocess_banking_dataset, split_banking_dataset
-    from evaluate import evaluate_banking
+    from evaluate import evaluate_banking, train_on_synthetic_test_on_real
 
 
 APPROVED_BASE_MODEL = "tabularisai/Qwen3-0.3B-distil"
@@ -262,12 +262,14 @@ def train_banking_adapter(
         "test": None,
         "warnings": [],
         "not_evaluated": [
-            "near_duplicate_detection",
             "membership_inference",
             "sensitive_information_leakage",
-            "train_on_synthetic_test_on_real_utility",
             "original_GReaT_and_statistical_baseline_comparison",
         ],
+        "train_on_synthetic_test_on_real": {
+            "status": "not_configured",
+            "reason": "Set evaluation.target_column in the banking config to run TSTR utility evaluation.",
+        },
     }
     if len(val_df):
         validation_synthetic = model.sample(
@@ -290,6 +292,27 @@ def train_banking_adapter(
             count for label, count in fraud_counts.items() if label not in ("0", "0.0", "False")
         ) == 0:
             metrics["warnings"].append(f"{split_name} split contains no positive isFraud examples.")
+
+    target_column = config.get("evaluation", {}).get("target_column")
+    if target_column:
+        if target_column in train_df.columns and target_column in test_df.columns:
+            synthetic_train = model.sample(
+                n_samples=len(train_df),
+                max_length=int(training_config["max_sequence_length"]),
+            )
+            metrics["train_on_synthetic_test_on_real"] = (
+                train_on_synthetic_test_on_real(
+                    synthetic_train,
+                    test_df,
+                    str(target_column),
+                )
+            )
+        else:
+            metrics["train_on_synthetic_test_on_real"] = {
+                "status": "skipped",
+                "target_column": str(target_column),
+                "reason": "The configured target column is missing from the real train or test split.",
+            }
 
     metrics_path = (script_dir / config["paths"]["metrics_file"]).resolve()
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
