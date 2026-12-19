@@ -1,5 +1,5 @@
 {
-  "status": "dataset_prepared_training_pending",
+  "status": "training_interrupted",
   "dataset": "PaySim",
   "preparation": {
     "source_rows_scanned": 6362620,
@@ -11,7 +11,18 @@
     "validation_positive_fraud_rows": 0,
     "test_positive_fraud_rows": 2
   },
-  "reason": "Training and model evaluation were not run: be_great is not installed and the selected PyTorch runtime is CPU-only.",
+  "training_attempt": {
+    "runtime": "isolated CPU environment",
+    "torch": "2.1.2+cpu",
+    "transformers": "4.51.3",
+    "accelerate": "1.10.1",
+    "peft": "0.15.2",
+    "configured_steps": 10455,
+    "last_observed_step": 130,
+    "stopped_by_user": true,
+    "adapter_saved": false
+  },
+  "reason": "The user stopped the CPU run because its observed throughput was too slow. No adapter was saved, so model evaluation was not run.",
   "training_completed": false,
   "release_approved": false,
   "pending_evaluations": [

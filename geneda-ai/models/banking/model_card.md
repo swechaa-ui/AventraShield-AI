@@ -2,7 +2,7 @@
 
 ## Status
 
-Banking preprocessing and tests are complete for the user-provided PaySim dataset. Model training and evaluation remain pending: the selected Python environment has CPU-only PyTorch and does not have `be_great` installed.
+Banking preprocessing and tests are complete for the user-provided PaySim dataset. A CPU training attempt was stopped at the user's request due to slow throughput; no adapter was saved and model evaluation has not run.
 
 ## Model
 
