@@ -1,0 +1,139 @@
+import pandas as pd
+from pathlib import Path
+
+from training.banking.preprocess import preprocess_banking_dataset, split_banking_dataset
+from training.banking.evaluate import evaluate_banking, validate_banking_dataframe
+from training.banking.train import save_prepared_dataset
+
+
+def test_banking_preprocessing_handles_missing_duplicates_and_dates():
+    source = pd.DataFrame({
+        "Transaction ID": ["T1", "T1", "T2"],
+        "Transaction Date": ["2025-01-01", "2025-01-01", "2025-01-02"],
+        "Transaction Amount": [100.0, 100.0, None],
+        "Transaction Type": ["Purchase", "Purchase", None],
+        "Account Balance": [1000.0, 1000.0, 900.0],
+    })
+
+    cleaned, metadata = preprocess_banking_dataset(source)
+
+    assert len(cleaned) == 2
+    assert cleaned["Transaction Amount"].isna().sum() == 0
+    assert cleaned["Transaction Type"].isna().sum() == 0
+    assert metadata["duplicates_removed"] == 1
+    assert metadata["date_columns"]
+
+
+def test_banking_chronological_split_is_non_overlapping():
+    source = pd.DataFrame({
+        "transaction_date": pd.to_datetime([
+            "2025-01-01", "2025-01-02", "2025-01-03",
+            "2025-01-04", "2025-01-05", "2025-01-06",
+        ]),
+        "transaction_amount": [10, 20, 30, 40, 50, 60],
+    })
+
+    train, val, test, metadata = split_banking_dataset(source, 0.5, 0.25, 0.25, "transaction_date")
+
+    assert len(train) == 3
+    assert len(val) == 1
+    assert len(test) == 2
+    assert train["transaction_date"].max() < val["transaction_date"].min()
+    assert val["transaction_date"].max() < test["transaction_date"].min()
+    assert metadata["split_type"] == "chronological"
+
+
+def test_banking_group_split_purges_groups_crossing_time_boundaries():
+    source = pd.DataFrame({
+        "transaction_date": pd.to_datetime([
+            "2025-01-01", "2025-01-02", "2025-01-03", "2025-01-04",
+            "2025-01-05", "2025-01-06", "2025-01-07", "2025-01-08",
+        ]),
+        "account_id": ["A", "B", "C", "D", "A", "E", "F", "G"],
+        "transaction_amount": [10, 20, 30, 40, 50, 60, 70, 80],
+    })
+
+    train, val, test, metadata = split_banking_dataset(
+        source, 0.5, 0.25, 0.25, "transaction_date", "account_id"
+    )
+
+    assert metadata["split_type"] == "chronological_group_purged"
+    assert metadata["purged_group_rows"] == 2
+    assert not (set(train["account_id"]) & set(val["account_id"]))
+    assert not (set(train["account_id"]) & set(test["account_id"]))
+    assert not (set(val["account_id"]) & set(test["account_id"]))
+    assert train["transaction_date"].max() < val["transaction_date"].min()
+    assert val["transaction_date"].max() < test["transaction_date"].min()
+
+
+def test_sensitive_identifiers_are_stably_pseudonymized():
+    source = pd.DataFrame({
+        "account_id": ["acct-1", "acct-1", "acct-2"],
+        "account_type": ["checking", "checking", "savings"],
+        "account_balance": [100.0, 100.0, 200.0],
+    })
+
+    cleaned, metadata = preprocess_banking_dataset(
+        source,
+        duplicates="keep",
+        pseudonymization_key="test-key",
+    )
+
+    assert cleaned["account_id"].iloc[0] == cleaned["account_id"].iloc[1]
+    assert cleaned["account_id"].iloc[0] != "acct-1"
+    assert metadata["pseudonymized_columns"] == ["account_id"]
+    assert not metadata["sensitive_identifiers_unprotected"]
+
+
+def test_prepare_dataset_writes_clean_and_split_artifacts(tmp_path):
+    source = pd.DataFrame({
+        "transaction_date": pd.date_range("2025-01-01", periods=20),
+        "transaction_amount": list(range(20)),
+        "transaction_type": ["Purchase", "Refund"] * 10,
+    })
+    input_path = tmp_path / "banking.csv"
+    source.to_csv(input_path, index=False)
+    config_path = Path(__file__).parents[1] / "training" / "banking" / "config.yaml"
+
+    written = save_prepared_dataset(str(input_path), str(config_path), str(tmp_path / "prepared"))
+
+    assert set(written) == {"cleaned", "train", "validation", "test", "metadata"}
+    assert all(Path(path).exists() for path in written.values())
+    assert len(pd.read_csv(written["train"])) > 0
+    assert len(pd.read_csv(written["validation"])) > 0
+    assert len(pd.read_csv(written["test"])) > 0
+
+
+def test_banking_evaluation_reports_overlap_and_validates_dates():
+    real = pd.DataFrame({
+        "Transaction Date": ["2025-01-01", "2025-01-02"],
+        "Transaction Amount": [10.0, 20.0],
+        "Transaction Type": ["Purchase", "Refund"],
+    })
+    synthetic = pd.DataFrame({
+        "Transaction Date": ["2025-02-01", "2025-02-02"],
+        "Transaction Amount": [15.0, 25.0],
+        "Transaction Type": ["Purchase", "Purchase"],
+    })
+
+    metrics = evaluate_banking(real, synthetic)
+
+    assert metrics["privacy"]["exact_overlap_count"] == 0
+    assert metrics["privacy"]["exact_overlap_rate"] == 0.0
+    assert metrics["structural_validation"]["passed"] is True
+
+
+def test_banking_validation_detects_invalid_dates_and_types():
+    synthetic = pd.DataFrame({
+        "Transaction Date": ["bad-date", "2025-01-01"],
+        "Transaction Amount": ["bad", 20],
+        "Transaction Type": ["Unknown", "Purchase"],
+    })
+
+    result = validate_banking_dataframe(
+        synthetic,
+        allowed_transaction_types={"Purchase", "Refund", "Reversal"},
+    )
+
+    assert result["passed"] is False
+    assert result["violation_count"] >= 3

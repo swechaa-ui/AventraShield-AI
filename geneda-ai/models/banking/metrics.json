@@ -1,0 +1,6 @@
+{
+  "status": "pending",
+  "reason": "No legally usable banking dataset has been provided and no GReaT training run has been executed.",
+  "training_completed": false,
+  "release_approved": false
+}

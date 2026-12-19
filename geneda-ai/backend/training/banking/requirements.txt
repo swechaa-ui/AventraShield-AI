@@ -1,0 +1,3 @@
+# Keep versions aligned with the maintainer-approved shared backend environment.
+be-great
+PyYAML

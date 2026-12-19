@@ -1,0 +1,17 @@
+domain: banking
+base_model: tabularisai/Qwen3-0.3B-distil
+dataset:
+  train_ratio: 0.70
+  validation_ratio: 0.15
+  test_ratio: 0.15
+  max_rows: 10000
+training:
+  epochs: 3
+  batch_size: 2
+  learning_rate: 0.00001
+  max_sequence_length: 256
+  fp16: true
+paths:
+  model_dir: ../../../models/banking
+  data_dir: ../../../models/banking/datasets
+  metrics_file: ../../../models/banking/metrics.json
